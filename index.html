@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Posture Analyzer & Exercise Advisor</title>
+
+  <!-- MediaPipe Pose dependencies -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 20px;
+      background-color: #f4f6f9;
+      color: #333;
+    }
+    .container {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .video-wrapper {
+      position: relative;
+      width: 100%;
+      max-width: 640px;
+      margin: 0 auto;
+      background: #000;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    video, canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+    }
+    .controls {
+      text-align: center;
+    }
+    button {
+      padding: 10px 20px;
+      font-size: 16px;
+      font-weight: bold;
+      color: white;
+      background-color: #0066cc;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    button:disabled {
+      background-color: #cccccc;
+    }
+    .results-card {
+      background: white;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+    }
+    .status-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 4px;
+      font-weight: bold;
+      color: white;
+    }
+    .status-good { background-color: #28a745; }
+    .status-bad { background-color: #dc3545; }
+    .recommendations ul {
+      margin: 10px 0 0 20px;
+      padding: 0;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>Posture Analyzer</h1>
+  <p>Align yourself facing or profile to the camera and click <strong>Analyze Posture</strong>.</p>
+
+  <div class="container">
+    <div class="video-wrapper">
+      <video id="input-video" playsinline></video>
+      <canvas id="output-canvas" width="640" height="480"></canvas>
+    </div>
+
+    <div class="controls">
+      <button id="snap-btn">Analyze Posture</button>
+    </div>
+
+    <div class="results-card" id="results">
+      <h2>Analysis & Advice</h2>
+      <p>Status: <span id="posture-status" class="status-badge status-good">Ready</span></p>
+      <div id="metrics">Click the button above to capture and evaluate your stance.</div>
+      <div class="recommendations" id="exercises"></div>
+    </div>
+  </div>
+
+  <script>
+    const videoElement = document.getElementById('input-video');
+    const canvasElement = document.getElementById('output-canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const snapBtn = document.getElementById('snap-btn');
+    const postureStatus = document.getElementById('posture-status');
+    const metricsDiv = document.getElementById('metrics');
+    const exercisesDiv = document.getElementById('exercises');
+
+    let currentLandmarks = null;
+
+    // Initialize MediaPipe Pose
+    const pose = new Pose({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
+    });
+
+    pose.setOptions({
+      modelComplexity: 1,
+      smoothLandmarks: true,
+      minDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5
+    });
+
+    pose.onResults(onResults);
+
+    // Camera setup
+    const camera = new Camera(videoElement, {
+      onFrame: async () => {
+        await pose.send({ image: videoElement });
+      },
+      width: 640,
+      height: 480
+    });
+    camera.start();
+
+    function onResults(results) {
+      canvasCtx.save();
+      canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+      canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+      if (results.poseLandmarks) {
+        currentLandmarks = results.poseLandmarks;
+        // Draw pose skeleton overlay
+        drawConnectors(canvasCtx, results.poseLandmarks, POSE_CONNECTIONS, { color: '#00FF00', lineWidth: 2 });
+        drawLandmarks(canvasCtx, results.poseLandmarks, { color: '#FF0000', lineWidth: 1, radius: 3 });
+      }
+      canvasCtx.restore();
+    }
+
+    // Helper: Calculate angle between 3 points (in degrees)
+    function calculateAngle(p1, p2, p3) {
+      const radians = Math.atan2(p3.y - p2.y, p3.x - p2.x) - Math.atan2(p1.y - p2.y, p1.x - p2.x);
+      let angle = Math.abs((radians * 180.0) / Math.PI);
+      if (angle > 180.0) angle = 360 - angle;
+      return angle;
+    }
+
+    // Posture evaluation logic
+    snapBtn.addEventListener('click', () => {
+      if (!currentLandmarks) {
+        alert("No pose detected. Please step in front of the camera.");
+        return;
+      }
+
+      // Key landmark indices:
+      // 0: Nose, 7: Left Ear, 8: Right Ear, 11: Left Shoulder, 12: Right Shoulder
+      const earLeft = currentLandmarks[7];
+      const shoulderLeft = currentLandmarks[11];
+      const earRight = currentLandmarks[8];
+      const shoulderRight = currentLandmarks[12];
+
+      // Calculate shoulder level tilt
+      const shoulderSlope = Math.abs(shoulderLeft.y - shoulderRight.y);
+
+      // Calculate Neck Vertical Angle (Ear to Shoulder relative to vertical plane)
+      const earX = (earLeft.x + earRight.x) / 2;
+      const earY = (earLeft.y + earRight.y) / 2;
+      const shoulderX = (shoulderLeft.x + shoulderRight.x) / 2;
+      const shoulderY = (shoulderLeft.y + shoulderRight.y) / 2;
+
+      const neckForwardAngle = Math.abs(Math.atan2(earY - shoulderY, earX - shoulderX) * (180 / Math.PI));
+
+      let issues = [];
+      let exercises = [];
+
+      // Flag forward head posture if ear extends too far in front of shoulder line
+      if (Math.abs(earX - shoulderX) > 0.08) {
+        issues.push("Forward Head Posture (Forward Neck)");
+        exercises.push("<strong>Chin Tucks:</strong> 3 sets of 10 reps. Pull chin straight back without tilting your head down.");
+        exercises.push("<strong>Chest Doorway Stretch:</strong> Hold for 30s to open tight pectoral muscles.");
+      }
+
+      // Flag uneven shoulders
+      if (shoulderSlope > 0.04) {
+        issues.push("Uneven Shoulders");
+        exercises.push("<strong>Single-Arm Overhead Press & Shrugs:</strong> Strengthen the weaker shoulder stabilizer.");
+      }
+
+      // Output diagnostics
+      if (issues.length > 0) {
+        postureStatus.textContent = "Adjustments Recommended";
+        postureStatus.className = "status-badge status-bad";
+        metricsDiv.innerHTML = `<strong>Detected Issues:</strong> ${issues.join(", ")}`;
+        exercisesDiv.innerHTML = `<h3>Recommended Corrective Exercises</h3><ul>${exercises.map(e => `<li>${e}</li>`).join('')}</ul>`;
+      } else {
+        postureStatus.textContent = "Good Alignment";
+        postureStatus.className = "status-badge status-good";
+        metricsDiv.innerHTML = "Your shoulders and head alignment appear well balanced!";
+        exercisesDiv.innerHTML = "<h3>Maintenance Advice</h3><p>Keep up your current posture! Remember to take short breaks every 30 minutes while sitting.</p>";
+      }
+    });
+  </script>
+</body>
+</html>
